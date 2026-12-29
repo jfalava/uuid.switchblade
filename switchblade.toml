@@ -1,0 +1,98 @@
+schema = 2
+abi = 1
+slug = "uuid-generator"
+title = "UUID Generator"
+version = "0.1.0"
+icon = "number"
+tint = "blue"
+wasm = "plugin.wasm"
+
+[capabilities]
+clipboard = "write"
+store = true
+notify = true
+
+[[commands]]
+name = "generate"
+title = "Generate UUIDs"
+mode = "no-view"
+keywords = ["uuid", "guid", "v4", "random"]
+
+[[commands.arguments]]
+name = "count"
+placeholder = "How many (1)"
+optional = true
+
+[[commands]]
+name = "generate-v5"
+title = "Generate V5 UUIDs"
+mode = "view"
+keywords = ["uuid", "guid", "v5", "namespace", "sha1"]
+
+[[commands]]
+name = "generate-v7"
+title = "Generate V7 UUIDs"
+mode = "no-view"
+keywords = ["uuid", "guid", "v7", "time"]
+
+[[commands.arguments]]
+name = "count"
+placeholder = "How many (1)"
+optional = true
+
+[[commands]]
+name = "generate-typeid"
+title = "Generate TypeIDs"
+mode = "no-view"
+keywords = ["uuid", "typeid", "prefix"]
+
+[[commands.arguments]]
+name = "prefix"
+placeholder = "Prefix, then how many: user 5"
+
+[[commands]]
+name = "generate-ulid"
+title = "Generate ULIDs"
+mode = "no-view"
+keywords = ["uuid", "ulid", "time"]
+
+[[commands.arguments]]
+name = "count"
+placeholder = "How many (1)"
+optional = true
+
+[[commands]]
+name = "format"
+title = "Format UUID"
+mode = "no-view"
+keywords = ["uuid", "guid", "dashes", "hyphens"]
+
+[[commands.arguments]]
+name = "uuid"
+placeholder = "550e8400e29b41d4a716446655440000"
+
+[[commands]]
+name = "pack-typeid"
+title = "Pack TypeID"
+mode = "no-view"
+keywords = ["uuid", "typeid", "encode"]
+
+[[commands.arguments]]
+name = "input"
+placeholder = "Prefix and UUID: user 550e8400…"
+
+[[commands]]
+name = "parse-typeid"
+title = "Parse TypeIDs"
+mode = "no-view"
+keywords = ["uuid", "typeid", "decode"]
+
+[[commands.arguments]]
+name = "typeid"
+placeholder = "user_01h455vb4pex5vsknk084sn02q"
+
+[[commands]]
+name = "history"
+title = "View History"
+mode = "view"
+keywords = ["uuid", "ulid", "typeid", "recent"]

@@ -1,0 +1,149 @@
+/// Identifier formats: UUID parsing and v5, ULID, and TypeID. No Switchblade services here.
+namespace uuid_generator
+
+/// Lowercase Crockford base32, the alphabet of ULIDs and TypeID suffixes.
+priv const CROCKFORD: str = "0123456789abcdefghjkmnpqrstvwxyz"
+priv const BASE32_LEN: u64 = 26
+priv const MAX_PREFIX_LEN: u64 = 63
+
+/// Encode 128 bits as 26 characters. `std.enc` pads base32 at the end; ULID and TypeID need
+/// the two padding bits at the start.
+priv fn base32_text(id: std.Uuid) -> str {
+    let out = std.bytes.Bytes.with_capacity(BASE32_LEN)
+    for i in 0..BASE32_LEN {
+        let shift: u64 = 125 - i * 5
+        let bits: u64 = if shift >= 64 {
+            id.hi >> (shift - 64)
+        } else if shift > 59 {
+            (id.hi << (64 - shift)) | (id.lo >> shift)
+        } else {
+            id.lo >> shift
+        }
+        out.push_byte(CROCKFORD.byte(bits & 31))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Decode 26 lowercase characters; `.None` for a bad character or a value over 128 bits.
+priv fn base32_parse(text: str) -> Option<std.Uuid> {
+    if text.len() != BASE32_LEN || text.byte(0) > '7' { return .None }
+    let hi: u64 = 0
+    let lo: u64 = 0
+    for i in 0..BASE32_LEN {
+        let digit: u64 = 32
+        for d in 0..CROCKFORD.len() {
+            if CROCKFORD.byte(d) == text.byte(i) { digit = d }
+        }
+        if digit == 32 { return .None }
+        hi = (hi << 5) | (lo >> 59)
+        lo = (lo << 5) | digit
+    }
+    .Some(std.Uuid { hi, lo })
+}
+
+/// Read a UUID with or without hyphens, in either case, optionally as `{...}` or `urn:uuid:...`.
+priv fn parse_uuid(text: str) -> Option<std.Uuid> {
+    let body = std.text.lower(std.text.trim(text))
+    let n = body.len()
+    let (from, to) = if body.starts_with("urn:uuid:") {
+        (9u64, n)
+    } else if n > 1 && body.starts_with("{") && body.ends_with("}") {
+        (1u64, n - 1)
+    } else {
+        (0u64, n)
+    }
+    let inner = body[from..to].clone()
+    let hex = inner.replace("-", "")
+    if hex.len() != 32 || !hex.is_char_boundary(8) || !hex.is_char_boundary(12)
+        || !hex.is_char_boundary(16) || !hex.is_char_boundary(20) { return .None }
+    let canonical = "${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}"
+    (try std.Uuid.parse(canonical)).ok()
+}
+
+/// A v5 namespace: an RFC 9562 name (`dns`, `url`, `oid`, `x500`) or any UUID.
+priv fn parse_namespace(text: str) -> Option<std.Uuid> {
+    let name = std.text.lower(std.text.trim(text))
+    match name {
+        "dns" => parse_uuid("6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
+        "url" => parse_uuid("6ba7b811-9dad-11d1-80b4-00c04fd430c8"),
+        "oid" => parse_uuid("6ba7b812-9dad-11d1-80b4-00c04fd430c8"),
+        "x500" => parse_uuid("6ba7b814-9dad-11d1-80b4-00c04fd430c8"),
+        _ => parse_uuid(name),
+    }
+}
+
+/// The v5 UUID of `name` in `space`: the first 16 bytes of SHA-1(space, name), with the version
+/// and variant set (RFC 9562 section 5.5).
+priv fn uuid_v5(space: std.Uuid, name: str) -> std.Uuid {
+    let input = std.bytes.Bytes.with_capacity(16 + name.len())
+    input.push_u64_be(space.hi)
+    input.push_u64_be(space.lo)
+    input.push_str(name)
+    let digest = std.crypto.sha1(input.view_of())
+    let hi: u64 = 0
+    let lo: u64 = 0
+    for i in 0..8 {
+        hi = (hi << 8) | digest[i].to_u64()
+        lo = (lo << 8) | digest[i + 8].to_u64()
+    }
+    std.Uuid {
+        hi: (hi & 0xffff_ffff_ffff_0fff) | 0x5000,
+        lo: std.uuid.VARIANT | (lo & std.uuid.LOW_BITS),
+    }
+}
+
+/// Bytes `at..at + 8` of `bytes`, big-endian.
+priv fn load_be(bytes: [u8], at: u64) -> u64 { std.bytes.load_u64_le(bytes, at).swap_bytes() }
+
+/// A v4 UUID from 16 random bytes at `at`.
+priv fn uuid_v4_from(random: [u8], at: u64) -> std.Uuid {
+    std.Uuid {
+        hi: (load_be(random, at) & 0xffff_ffff_ffff_0fff) | 0x4000,
+        lo: std.uuid.VARIANT | (load_be(random, at + 8) & std.uuid.LOW_BITS),
+    }
+}
+
+/// A v7 UUID from Unix milliseconds and 16 random bytes at `at`.
+priv fn uuid_v7_from(ms: u64, random: [u8], at: u64) -> std.Uuid {
+    std.Uuid.v7_from(ms, load_be(random, at) & 0xfff, load_be(random, at + 8) & std.uuid.LOW_BITS)
+}
+
+/// A ULID's 128 bits: 48 bits of Unix milliseconds, then 80 random bits from 16 bytes at `at`.
+priv fn ulid_from(ms: u64, random: [u8], at: u64) -> std.Uuid {
+    std.Uuid { hi: (ms << 16) | (load_be(random, at) & 0xffff), lo: load_be(random, at + 8) }
+}
+
+/// The next ULID in the same millisecond: the random part plus one, so a batch stays sorted.
+priv fn ulid_after(id: std.Uuid) -> std.Uuid {
+    if id.lo == std.u64.MAX {
+        std.Uuid { hi: id.hi + 1, lo: 0 }
+    } else {
+        std.Uuid { hi: id.hi, lo: id.lo + 1 }
+    }
+}
+
+priv fn ulid_text(id: std.Uuid) -> str { std.text.upper(base32_text(id)) }
+
+/// TypeID prefixes are 1 to 63 of `a-z` and `_`, with no `_` at either end.
+priv fn prefix_valid(prefix: str) -> bool {
+    let n = prefix.len()
+    if n == 0 || n > MAX_PREFIX_LEN || prefix.byte(0) == '_' || prefix.byte(n - 1) == '_' { return false }
+    for i in 0..n {
+        let b = prefix.byte(i)
+        if b != '_' && (b < 'a' || b > 'z') { return false }
+    }
+    true
+}
+
+priv fn typeid_text(prefix: str, id: std.Uuid) -> str { "${prefix}_${base32_text(id)}" }
+
+/// The UUID inside a TypeID; a bare 26-character suffix is a valid TypeID without a prefix.
+priv fn parse_typeid(text: str) -> Option<std.Uuid> {
+    let n = text.len()
+    if n == BASE32_LEN { return base32_parse(text) }
+    if n < BASE32_LEN + 2 { return .None }
+    let split = n - BASE32_LEN
+    if !text.is_char_boundary(split) || text.byte(split - 1) != '_' { return .None }
+    if !prefix_valid(text[0..split - 1]) { return .None }
+    base32_parse(text[split..n])
+}

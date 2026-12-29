@@ -1,0 +1,354 @@
+/// Switchblade commands: each generator copies its result and adds it to the history.
+namespace uuid_generator
+
+/// Switchblade stops a plugin that spends too much fuel in one event or one render.
+/// These limits keep the largest batch and the longest history inside that budget, even for
+/// TypeIDs with 63-character prefixes.
+priv const MAX_BATCH: u64 = 300
+priv const HISTORY_LIMIT: u64 = 50
+
+priv const HISTORY_KEY: str = "history"
+priv const NAMESPACE_KEY: str = "v5_namespace"
+
+@derive(Copy)
+pub enum Screen {
+    None
+    V5Form
+    History
+}
+
+/// One generated identifier. Stored as a `kind|unix ms|id` line, newest first.
+pub struct Entry {
+    pub kind: str
+    pub at_ms: i64
+    pub id: str
+}
+
+pub struct State {
+    pub screen: Screen = .None
+    pub error: str = ""
+    pub namespace_text: str = "dns"
+    pub name: str = ""
+    pub namespace_error: str = ""
+    pub name_error: str = ""
+    pub history: Vec<Entry> = []
+    pub now_ms: i64 = 0
+}
+
+priv fn load_history() -> Vec<Entry> needs { plugin.Store } fails { plugin.Error } {
+    let entries: Vec<Entry> = []
+    let text = plugin.Store.get_text(HISTORY_KEY)? ?? ""
+    for line in text.lines() {
+        let parts = line.split("|")
+        if parts.len() != 3 { continue }
+        let at: Option<i64> = try std.num.parse_i64(parts[1])
+        let at_ms = at ?? continue
+        entries.push(Entry { kind: parts[0].clone(), at_ms, id: parts[2].clone() })
+    }
+    entries
+}
+
+/// Add `ids` to the top of the history. Older lines are copied without parsing to save fuel.
+priv fn add_to_history(kind: str, ids: Vec<str>) needs { plugin.Store, std.sys.Clock } fails { plugin.Error } {
+    let old = plugin.Store.get_text(HISTORY_KEY)? ?? ""
+    let text = old.clone()
+    if ids.len() == 1 { text = without_id(old, ids[0]) }
+    let at_ms = std.sys.Clock.wall().ns / 1_000_000
+    let out: str = ""
+    let added = std.num.min(ids.len(), HISTORY_LIMIT)
+    for i in 0..added { out.push("$kind|$at_ms|${ids[ids.len() - 1 - i]}\n") }
+    let lines = text.lines()
+    for i in 0..std.num.min(lines.len(), HISTORY_LIMIT - added) {
+        out.push(lines[i])
+        out.push("\n")
+    }
+    let _ = plugin.Store.set_text(HISTORY_KEY, out)?
+}
+
+/// The stored history minus the entry for `id`, if there is one.
+priv fn without_id(text: str, id: str) -> str {
+    let suffix = "|$id"
+    if !text.contains(suffix) { return text.clone() }
+    let out: str = ""
+    for line in text.lines() {
+        if !line.ends_with(suffix) {
+            out.push(line)
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn copy_generated(kind: str, ids: Vec<str>)
+    needs { plugin.Clipboard, plugin.Store, plugin.Notify, std.sys.Clock }
+{
+    if (try plugin.Clipboard.copy(std.text.join(ids, "\n"))) is .Err(err) {
+        plugin.Notify.toast(err.message("Couldn't copy to the clipboard"))
+        return
+    }
+    let copied = if ids.len() == 1 { "Copied ${ids[0]}" } else { "Copied ${ids.len()} ${kind}s" }
+    match try add_to_history(kind, ids) {
+        .Ok(_) => plugin.Notify.toast(copied),
+        .Err(err) => plugin.Notify.toast("$copied, but not saved to history: ${err.message("storage error")}"),
+    }
+}
+
+/// Copy a converted identifier. Conversions are not new ids, so they stay out of the history.
+priv fn copy_converted(text: str) needs { plugin.Clipboard, plugin.Notify } {
+    match try plugin.Clipboard.copy(text) {
+        .Ok(_) => plugin.Notify.toast("Copied $text"),
+        .Err(err) => plugin.Notify.toast(err.message("Couldn't copy to the clipboard")),
+    }
+}
+
+priv fn parse_count(text: str) -> Result<u64, str> {
+    if text.is_empty() { return .Ok(1) }
+    let count: Option<u64> = try std.num.parse_u64(text)
+    match count {
+        .Some(n) if n >= 1 && n <= MAX_BATCH => .Ok(n),
+        _ => .Err("Enter a number from 1 to $MAX_BATCH"),
+    }
+}
+
+priv fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in text.split(" ") {
+        if !word.is_empty() { out.push(word.clone()) }
+    }
+    out
+}
+
+/// Generate `count` identifiers of `kind`; `prefix` applies to TypeIDs only. All random bytes
+/// come from one read, because each call to the host costs fuel.
+priv fn generate(kind: str, count: u64, prefix: str) -> Vec<str>
+    needs { std.sys.Random, std.sys.Clock } fails { std.os.Errno }
+{
+    let ids: Vec<str> = Vec.with_capacity<str>(count)
+    let random = std.sys.Random.bytes(count * 16)?
+    if random.len() != count * 16 { fail std.os.Errno { code: std.os.EIO } }
+    let ms: u64 = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    match kind {
+        "UUID v4" => for i in 0..count { ids.push(uuid_v4_from(random, i * 16).text()) },
+        "ULID" => {
+            let id = ulid_from(ms, random, 0)
+            for i in 0..count {
+                if i > 0 { id = ulid_after(id) }
+                ids.push(ulid_text(id))
+            }
+        }
+        _ => {
+            let last = std.Uuid.nil()
+            for i in 0..count {
+                let fresh = uuid_v7_from(ms, random, i * 16)
+                // Every id in the batch sorts after the one before it.
+                last = if std.Ord.cmp(fresh, last) is Ordering.Greater { fresh } else { last.after() }
+                ids.push(if prefix.is_empty() { last.text() } else { typeid_text(prefix, last) })
+            }
+        }
+    }
+    ids
+}
+
+priv fn run_generate(kind: str, count_text: str, prefix: str)
+    needs { std.sys.Random, std.sys.Clock, plugin.Clipboard, plugin.Store, plugin.Notify }
+{
+    match parse_count(count_text) {
+        .Err(message) => plugin.Notify.toast(message),
+        .Ok(count) => match try generate(kind, count, prefix) {
+            .Ok(ids) => copy_generated(kind, ids),
+            .Err(_) => plugin.Notify.toast("Couldn't read random bytes"),
+        },
+    }
+}
+
+priv fn run_typeid(arg: str)
+    needs { std.sys.Random, std.sys.Clock, plugin.Clipboard, plugin.Store, plugin.Notify }
+{
+    let parts = words(arg)
+    if parts.is_empty() || parts.len() > 2 {
+        plugin.Notify.toast("Enter a prefix, then how many: user 5")
+    } else if !prefix_valid(parts[0]) {
+        plugin.Notify.toast("A prefix is up to 63 characters, a-z or _, and can't start or end with _")
+    } else {
+        run_generate("TypeID", if parts.len() == 2 { parts[1].clone() } else { "" }, parts[0])
+    }
+}
+
+priv fn run_pack(arg: str) needs { plugin.Clipboard, plugin.Notify } {
+    let parts = words(arg)
+    if parts.len() != 2 {
+        plugin.Notify.toast("Enter a prefix, a space, then a UUID")
+    } else if !prefix_valid(parts[0]) {
+        plugin.Notify.toast("A prefix is up to 63 characters, a-z or _, and can't start or end with _")
+    } else if parse_uuid(parts[1]) is .Some(id) {
+        copy_converted(typeid_text(parts[0], id))
+    } else {
+        plugin.Notify.toast("That isn't a UUID: it needs 32 hexadecimal digits")
+    }
+}
+
+priv fn launch(mut s: State, name: str, arg: str)
+    needs { std.sys.Random, std.sys.Clock, plugin.Clipboard, plugin.Store, plugin.Notify }
+{
+    let input = std.text.trim(arg)
+    match name {
+        "generate" => run_generate("UUID v4", input, ""),
+        "generate-v7" => run_generate("UUID v7", input, ""),
+        "generate-ulid" => run_generate("ULID", input, ""),
+        "generate-typeid" => run_typeid(input),
+        "pack-typeid" => run_pack(input),
+        "format" => match parse_uuid(input) {
+            .Some(id) => copy_converted(id.text()),
+            .None => plugin.Notify.toast("That isn't a UUID: it needs 32 hexadecimal digits"),
+        },
+        "parse-typeid" => match parse_typeid(input) {
+            .Some(id) => copy_converted(id.text()),
+            .None => plugin.Notify.toast("That isn't a valid TypeID"),
+        },
+        "generate-v5" => {
+            s.screen = .V5Form
+            match try plugin.Store.get_text(NAMESPACE_KEY) {
+                .Ok(saved) => s.namespace_text = saved ?? "dns",
+                .Err(err) => s.error = err.message("Couldn't read the saved namespace"),
+            }
+        }
+        "history" => {
+            s.screen = .History
+            reload_history(mut s)
+        }
+        _ => plugin.Notify.toast("Unknown command $name"),
+    }
+}
+
+priv fn reload_history(mut s: State) needs { plugin.Store } {
+    match try load_history() {
+        .Ok(entries) => { s.history = entries; s.error = "" }
+        .Err(err) => s.error = err.message("Couldn't read the history"),
+    }
+}
+
+priv fn submit_v5(mut s: State, fields: Vec<plugin.FieldEntry>)
+    needs { std.sys.Clock, plugin.Clipboard, plugin.Store, plugin.Notify }
+{
+    for field in fields {
+        if field.value is .Text(text) {
+            if field.id == "namespace" { s.namespace_text = text.clone() }
+            if field.id == "name" { s.name = text.clone() }
+        }
+    }
+    s.error = ""
+    s.name_error = if s.name.is_empty() { "Enter a name" } else { "" }
+    let space = parse_namespace(s.namespace_text)
+    s.namespace_error = if space is .None { "Use dns, url, oid, x500 or a UUID" } else { "" }
+    if s.name.is_empty() { return }
+    let .Some(id) = space else { return }
+    if (try plugin.Store.set_text(NAMESPACE_KEY, s.namespace_text)) is .Err(err) {
+        s.error = err.message("Couldn't save the namespace")
+    }
+    copy_generated("UUID v5", [uuid_v5(id, s.name).text()])
+}
+
+priv fn remove_from_history(action: str, id: str) needs { plugin.Store } fails { plugin.Error } {
+    if action == "clear" {
+        let _ = plugin.Store.delete(HISTORY_KEY)?
+    } else {
+        let text = plugin.Store.get_text(HISTORY_KEY)? ?? ""
+        let _ = plugin.Store.set_text(HISTORY_KEY, without_id(text, id))?
+    }
+}
+
+priv fn history_action(mut s: State, id: str, item_id: str)
+    needs { plugin.Clipboard, plugin.Store, plugin.Notify }
+{
+    match id {
+        "copy" => copy_converted(item_id),
+        "paste" => if (try plugin.Clipboard.paste(item_id)) is .Err(err) {
+            plugin.Notify.toast(err.message("Couldn't paste"))
+        },
+        "copy-all" => {
+            let ids: Vec<str> = []
+            for e in s.history { ids.push(e.id.clone()) }
+            match try plugin.Clipboard.copy(std.text.join(ids, "\n")) {
+                .Ok(_) => plugin.Notify.toast("Copied ${ids.len()} ids"),
+                .Err(err) => plugin.Notify.toast(err.message("Couldn't copy to the clipboard")),
+            }
+        }
+        "delete" | "clear" => match try remove_from_history(id, item_id) {
+            .Ok(_) => reload_history(mut s),
+            .Err(err) => s.error = err.message("Couldn't update the history"),
+        },
+        _ => (),
+    }
+}
+
+pub fn on(mut s: State, ev: plugin.Event)
+    needs { std.sys.Random, std.sys.Clock, plugin.Clipboard, plugin.Store, plugin.Notify }
+{
+    match ev {
+        .Launch { trigger, now_ms, .. } => {
+            s.now_ms = now_ms
+            if trigger is .Command { name, arg } { launch(mut s, name, arg) }
+        }
+        .Submit { fields } => submit_v5(mut s, fields),
+        .Action { id, item_id } => history_action(mut s, id, item_id),
+        .Refresh { .. } => if s.screen is .History { reload_history(mut s) },
+        _ => (),
+    }
+}
+
+priv fn age(now_ms: i64, at_ms: i64) -> str {
+    let minutes = (now_ms - at_ms) / 60_000
+    if minutes < 1 { "just now" }
+    else if minutes < 60 { "${minutes}m ago" }
+    else if minutes < 1440 { "${minutes / 60}h ago" }
+    else { "${minutes / 1440}d ago" }
+}
+
+/// Builds the view directly: `plugin.item` and `plugin.list` copy every row again, which costs
+/// enough fuel to stop a long history from rendering.
+priv fn draw_history(s: State) -> plugin.View {
+    let items: Vec<plugin.ListItem> = Vec.with_capacity<plugin.ListItem>(s.history.len())
+    for e in s.history {
+        items.push(plugin.ListItem {
+            id: e.id.clone(),
+            title: e.id.clone(),
+            subtitle: e.kind.clone(),
+            icon: "number",
+            tint: "blue",
+            accessory: age(s.now_ms, e.at_ms),
+            actions: [
+                plugin.Action { id: "copy", title: "Copy", icon: "doc.on.doc" },
+                plugin.Action { id: "paste", title: "Paste", icon: "doc.on.clipboard" },
+                plugin.Action { id: "delete", title: "Delete Entry", icon: "trash", destructive: true, confirm: "Delete this entry?" },
+            ],
+        })
+    }
+    let actions: Vec<plugin.Action> = if items.is_empty() { [] } else { [
+        plugin.action("copy-all", "Copy All", icon: "doc.on.doc"),
+        plugin.action("clear", "Clear History", icon: "trash", destructive: true, confirm: "Delete every entry? You can't undo this."),
+    ] }
+    .List(plugin.ListView {
+        placeholder: "Filter history…",
+        filter: .Host,
+        error: s.error.clone(),
+        sections: [plugin.Section { items: move items }],
+        empty: .Some(plugin.empty("No history yet",
+            icon: "number",
+            message: "Generated UUIDs, ULIDs and TypeIDs appear here.")),
+        actions: move actions,
+    })
+}
+
+pub fn draw(s: State) -> plugin.View {
+    match s.screen {
+        .None => .None,
+        .History => draw_history(s),
+        .V5Form => plugin.form([
+            .Text { id: "name", label: "Name", placeholder: "www.example.com", value: s.name.clone(), error: s.name_error.clone() },
+            .Text { id: "namespace", label: "Namespace", placeholder: "dns, url, oid, x500 or a UUID", value: s.namespace_text.clone(), error: s.namespace_error.clone() },
+        ],
+            title: "Generate V5 UUID",
+            submit_label: "Copy UUID",
+            error: s.error.clone()),
+    }
+}

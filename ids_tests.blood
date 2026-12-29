@@ -1,0 +1,93 @@
+namespace uuid_generator
+
+test "format accepts every common spelling of a UUID" {
+    let want = "550e8400-e29b-41d4-a716-446655440000"
+    for text in [
+        "550e8400e29b41d4a716446655440000",
+        "550E8400E29B41D4A716446655440000",
+        " 550e8400-e29b-41d4-a716-446655440000 ",
+        "{550e8400-e29b-41d4-a716-446655440000}",
+        "urn:uuid:550e8400-e29b-41d4-a716-446655440000",
+    ] {
+        assert parse_uuid(text) is .Some(id) && id.text() == want
+    }
+}
+
+test "format rejects text that is not a UUID" {
+    for text in [
+        "", "{", "{}", "550e8400",
+        "550e8400e29b41d4a71644665544000",
+        "550e8400e29b41d4a7164466554400000",
+        "550e8400e29b41d4a71644665544000g",
+        "550e840éé29b41d4a71644665544000",
+        "550e8400e29b41d4a716446655440é00",
+    ] {
+        assert parse_uuid(text) is .None
+    }
+}
+
+// RFC 9562 appendix A.4, and Python's uuid.uuid5 for the others.
+test "v5 matches published vectors" {
+    let .Some(dns) = parse_namespace("DNS") else { assert false; return }
+    let .Some(url) = parse_namespace("url") else { assert false; return }
+    assert uuid_v5(dns, "www.example.com").text() == "2ed6657d-e927-568b-95e1-2665a8aea6a2"
+    assert uuid_v5(dns, "python.org").text() == "886313e1-3b8a-5372-9b90-0c9aee199e5d"
+    assert uuid_v5(url, "https://example.com/ñ").text() == "0eb3e4a3-3feb-53a4-9acd-d59ea91f424f"
+    assert parse_namespace("nope") is .None
+}
+
+// Valid and invalid cases from the TypeID specification.
+test "TypeID matches the specification" {
+    for (typeid, uuid) in [
+        ("00000000000000000000000000", "00000000-0000-0000-0000-000000000000"),
+        ("0000000000000000000000000g", "00000000-0000-0000-0000-000000000010"),
+        ("7zzzzzzzzzzzzzzzzzzzzzzzzz", "ffffffff-ffff-ffff-ffff-ffffffffffff"),
+        ("prefix_0123456789abcdefghjkmnpqrs", "0110c853-1d09-52d8-d73e-1194e95b5f19"),
+        ("prefix_01h455vb4pex5vsknk084sn02q", "01890a5d-ac96-774b-bcce-b302099a8057"),
+        ("pre_fix_00000000000000000000000000", "00000000-0000-0000-0000-000000000000"),
+    ] {
+        assert parse_typeid(typeid) is .Some(id) && id.text() == uuid
+        assert parse_uuid(uuid) is .Some(back) && typeid.ends_with(base32_text(back))
+    }
+    for typeid in [
+        "PREFIX_00000000000000000000000000",
+        "12345_00000000000000000000000000",
+        "pre.fix_00000000000000000000000000",
+        "_00000000000000000000000000",
+        "_prefix_00000000000000000000000000",
+        "prefix__00000000000000000000000000",
+        "prefix_1234567890123456789012345",
+        "prefix_0123456789ABCDEFGHJKMNPQRS",
+        "prefix_i23456789abcdefghjkmnpqrst",
+        "prefix_8zzzzzzzzzzzzzzzzzzzzzzzzz",
+        "",
+    ] {
+        assert parse_typeid(typeid) is .None
+    }
+    let longest = std.text.repeat("a", 63)
+    assert prefix_valid(longest) && !prefix_valid("${longest}a")
+}
+
+test "every UUID survives base32" (seed: u64, mut random: std.Tape) {
+    let id = std.Uuid { hi: random.draw<u64>(), lo: random.draw<u64>() }
+    assert base32_parse(base32_text(id)) == .Some(id)
+}
+
+test "a ULID batch stays sorted when the random part carries" {
+    let id = std.Uuid { hi: 0x0000_0000_0001_0002, lo: std.u64.MAX }
+    let next = ulid_after(id)
+    assert ulid_text(next) > ulid_text(id)
+    assert next == std.Uuid { hi: 0x0000_0000_0001_0003, lo: 0 }
+}
+
+test "random bytes fill every id with the right version, variant and time" {
+    let random: Vec<u8> = []
+    for i in 0..32u64 { random.push(if i < 16 { 0u8 } else { 255u8 }) }
+    let ms: u64 = 0x0123_4567_89ab
+    assert uuid_v4_from(random, 0).text() == "00000000-0000-4000-8000-000000000000"
+    assert uuid_v4_from(random, 16).text() == "ffffffff-ffff-4fff-bfff-ffffffffffff"
+    assert uuid_v7_from(ms, random, 0).text() == "01234567-89ab-7000-8000-000000000000"
+    assert uuid_v7_from(ms, random, 16).text() == "01234567-89ab-7fff-bfff-ffffffffffff"
+    assert ulid_from(ms, random, 0).text() == "01234567-89ab-0000-0000-000000000000"
+    assert ulid_from(ms, random, 16).text() == "01234567-89ab-ffff-ffff-ffffffffffff"
+}

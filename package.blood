@@ -1,0 +1,6 @@
+/// UUID, ULID and TypeID generator plugin for Switchblade.
+Package {
+    name: "uuid-generator"
+    caps: []
+    deps: [Dep { name: "plugin" }]
+}
