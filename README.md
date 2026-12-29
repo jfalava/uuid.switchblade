@@ -35,3 +35,7 @@ switchblade ext install .
 ```
 
 The script downloads a pinned Switchblade checkout into `.build/` for its plugin library and build script.
+
+## License
+
+[MIT](LICENSE)
