@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Install what scripts/plugin.sh needs: Clang, wasm-ld and the pinned Blood toolchain.
+# Keep the Blood version in step with scripts/plugin.sh and .github/workflows/ci.yml.
+set -euo pipefail
+
+BLOOD_VERSION="0.0.26"
+BLOOD_COMMIT="5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+LLVM_VERSION="19"
+
+if ! command -v "clang-$LLVM_VERSION" >/dev/null || ! command -v "wasm-ld-$LLVM_VERSION" >/dev/null; then
+  echo "Installing Clang and LLD $LLVM_VERSION"
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "clang-$LLVM_VERSION" "lld-$LLVM_VERSION"
+fi
+sudo ln -sfn "/usr/bin/clang-$LLVM_VERSION" /usr/local/bin/clang
+sudo ln -sfn "/usr/bin/wasm-ld-$LLVM_VERSION" /usr/local/bin/wasm-ld
+
+if [ ! -x "$HOME/.blood/toolchains/v$BLOOD_VERSION/blood" ]; then
+  echo "Installing Blood $BLOOD_VERSION"
+  installer="$(mktemp)"
+  trap 'rm -f "$installer"' EXIT
+  curl -fsSL --compressed "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.sh" -o "$installer"
+  sh "$installer" --version "$BLOOD_VERSION"
+fi
+sudo ln -sfn "$HOME/.blood/bin/blood" /usr/local/bin/blood
+
+blood --version
