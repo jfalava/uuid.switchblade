@@ -26,7 +26,7 @@ switchblade ext install github:jfalava/uuid.switchblade
 
 ## Build from source
 
-You need git, Clang 16 or later, `wasm-ld` (from LLD) and [Blood](https://github.com/anomalyco/blood#get-started) 0.0.26.
+You need git, Clang 16 or later, `wasm-ld` (from LLD) and [Blood](https://github.com/anomalyco/blood#get-started) 0.0.27.
 
 ```sh
 scripts/plugin.sh test

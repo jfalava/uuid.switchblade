@@ -34,10 +34,11 @@ jobs:
           sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
           sudo ln -sf /usr/bin/wasm-ld-18 /usr/local/bin/wasm-ld
 
-      - name: Install Blood 0.0.26
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/5e39bf1df33b6f948a10ad29dc8060682bf0233d/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version 0.0.26
+      # package.blood can't hold the toolchain pin this action reads by default: the build stages
+      # the plugin as a workspace member, and Blood accepts the pin only in a root manifest.
+      - uses: anomalyco/blood/.github/actions/setup-blood@635fdfc3b31d20361847ba01d5da6d3fd8193937 # v0.0.27
+        with:
+          version: "0.0.27"
 
       - run: scripts/plugin.sh test
       - run: scripts/plugin.sh build

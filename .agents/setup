@@ -3,8 +3,8 @@
 # Keep the Blood version in step with scripts/plugin.sh and .github/workflows/ci.yml.
 set -euo pipefail
 
-BLOOD_VERSION="0.0.26"
-BLOOD_COMMIT="5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+BLOOD_VERSION="0.0.27"
+BLOOD_COMMIT="635fdfc3b31d20361847ba01d5da6d3fd8193937"
 LLVM_VERSION="19"
 
 if ! command -v "clang-$LLVM_VERSION" >/dev/null || ! command -v "wasm-ld-$LLVM_VERSION" >/dev/null; then
