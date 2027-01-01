@@ -26,7 +26,7 @@ switchblade ext install github:jfalava/uuid.switchblade
 
 ## Build from source
 
-You need git, Clang 16 or later, `wasm-ld` (from LLD) and [Blood](https://github.com/anomalyco/blood#get-started) 0.0.27.
+You need git, Clang 16 or later, `wasm-ld` (from LLD) and [Blood](https://github.com/anomalyco/blood#get-started) 0.0.30. Blood requires Clang 18+ (or Apple Clang 17+) for non-Windows AArch64 targets, such as native tests on arm64 hosts; the wasm32 plugin build keeps the Clang 16 floor.
 
 ```sh
 scripts/plugin.sh test

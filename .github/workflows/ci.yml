@@ -36,9 +36,9 @@ jobs:
 
       # package.blood can't hold the toolchain pin this action reads by default: the build stages
       # the plugin as a workspace member, and Blood accepts the pin only in a root manifest.
-      - uses: anomalyco/blood/.github/actions/setup-blood@635fdfc3b31d20361847ba01d5da6d3fd8193937 # v0.0.27
+      - uses: anomalyco/blood/.github/actions/setup-blood@c28f09053cb2fdabfd3bd6ee6aa8222ad3614309 # v0.0.30
         with:
-          version: "0.0.27"
+          version: "0.0.30"
 
       - run: scripts/plugin.sh test
       - run: scripts/plugin.sh build
