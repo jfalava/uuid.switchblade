@@ -4,7 +4,7 @@
 #   scripts/plugin.sh build   write plugin.wasm
 #   scripts/plugin.sh test    run the unit tests
 #
-# Needs git, Blood 0.0.27, Clang 16+ and wasm-ld.
+# Needs git, Blood 0.0.30, Clang 16+ (18+ on non-Windows AArch64) and wasm-ld.
 set -euo pipefail
 
 SWITCHBLADE_COMMIT="590f20cdbc3742c1ea0565e962f1ef3ad707f810"
@@ -19,7 +19,7 @@ if ! git -C "$SDK" cat-file -e "$SWITCHBLADE_COMMIT^{commit}" 2>/dev/null; then
 fi
 git -C "$SDK" checkout --quiet --detach "$SWITCHBLADE_COMMIT"
 
-export SWITCHBLADE_BLOOD="${SWITCHBLADE_BLOOD:-$HOME/.blood/toolchains/v0.0.27/blood}"
+export SWITCHBLADE_BLOOD="${SWITCHBLADE_BLOOD:-$HOME/.blood/toolchains/v0.0.30/blood}"
 
 case "${1:-}" in
   build)
